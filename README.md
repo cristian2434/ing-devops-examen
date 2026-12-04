@@ -221,21 +221,22 @@ Los jobs de calidad y seguridad están encadenados con `needs`, de modo que **el
 
 El pipeline está definido en `.github/workflows/main.yml`. Se ejecuta en cada **push a `main` y `develop`** y en cada **Pull Request hacia `main`**. Si llega un nuevo push a la misma rama, se cancela la ejecución anterior (`concurrency`).
 
-Los siete jobs están **encadenados con `needs`**: cada uno solo corre si el anterior terminó bien. Si uno falla, los siguientes se omiten.
+Los ocho jobs están **encadenados con `needs`**: cada uno solo corre si el anterior terminó bien. Si uno falla, los siguientes se omiten.
 
 ```
-Auditoría de políticas K8s → Snyk → JaCoCo → SonarCloud → Build JAR → Build Docker Image (+ Trivy) → Deploy (Kubernetes k3s)
+Auditoría de políticas K8s → Escaneo de secretos + Snyk → JaCoCo → SonarCloud → Build JAR → Build Docker Image (pruebas en contenedor + Trivy) → Deploy (Kubernetes k3s + pruebas de aceptación)
 ```
 
 | Job | Qué hace | Indicador |
 |---|---|---|
 | `policy-audit` | Ejecuta `python3 scripts/audit-k8s.py k8s` y falla si algún manifiesto incumple una política. | IE5, IE6 |
+| `secret-scan` | Escanea todo el repositorio en busca de claves, tokens y contraseñas con Trivy (`scanners: secret`, `exit-code: 1`). Si encuentra un secreto, se detiene el pipeline. | EFT |
 | `snyk-scan` | `snyk test` (dependencias) y `snyk code test` (código). Falla con severidad **alta o crítica**. Guarda el reporte JSON como artefacto. | IE5, IE6 |
 | `test` | `mvn clean verify`: 19 pruebas unitarias y verificación de cobertura con JaCoCo (mínimo 70 %). Calcula la cobertura total y la entrega al job de despliegue. | IE3, IE6 |
 | `sonar` | Análisis de calidad con SonarCloud y espera el Quality Gate (`sonar.qualitygate.wait=true`). | IE5, IE6 |
 | `build` | Empaqueta el JAR y lo sube como artefacto. | IE2 |
-| `docker` | Construye la imagen **sin publicarla**, la escanea con Trivy (`severity: CRITICAL`, `ignore-unfixed`, `exit-code: 1`) y solo si pasa, y estamos en `main`, la publica en GHCR. | IE5, IE6 |
-| `deploy` | Solo en push a `main`, con el entorno `produccion-simulada`. Por SSH a la EC2: crea el namespace y los Secrets (wallet de Oracle y credenciales, desde los secretos de GitHub), aplica los manifiestos, espera el rollout (con `rollout undo` si falla), hace una prueba de humo a `/api/health`, publica la página web y **publica el tiempo de despliegue, la cobertura y el dashboard en CloudWatch**. | IE2, IE3 |
+| `docker` | Ejecuta las pruebas unitarias **dentro del contenedor** (etapa `test` del Dockerfile), construye la imagen **sin publicarla**, la escanea con Trivy (`severity: CRITICAL`, `ignore-unfixed`, `exit-code: 1`) y solo si todo pasa, y estamos en `main`, la publica en GHCR y en Docker Hub (si está configurado). | IE5, IE6, EFT |
+| `deploy` | Solo en push a `main`, con el entorno `produccion-simulada`. Por SSH a la EC2: crea el namespace y los Secrets (wallet de Oracle y credenciales, desde los secretos de GitHub), aplica los manifiestos, espera el rollout (con `rollout undo` si falla), aplica el HPA y, si Istio está instalado, los manifiestos de la malla, ejecuta las **pruebas de aceptación** (con `rollout undo` si fallan), hace una prueba de humo a `/api/health`, publica la página web y **publica el tiempo de despliegue, la cobertura y el dashboard en CloudWatch**. | IE2, IE3 |
 
 En un Pull Request el pipeline llega hasta `docker` (construye y escanea la imagen sin publicarla); el despliegue ocurre únicamente tras el merge a `main`.
 
@@ -392,6 +393,75 @@ Se provocaron fallas reales y en cada caso el pipeline se detuvo antes de llegar
 
 ---
 
+## Evaluación Final Transversal (EFT)
+
+Esta sección documenta lo agregado para la EFT sobre el proyecto de la Evaluación 3. Cada cambio llegó por Pull Request desde una rama `feature/*` o `hotfix/*`, con commits que explican la decisión (ver el historial del repositorio).
+
+### Cambios incorporados
+
+| Cambio | Rama | Archivos |
+|---|---|---|
+| Escaneo de secretos con Trivy como job previo a las pruebas | `feature/escaneo-de-secretos` | `.github/workflows/main.yml` |
+| Etapa `test` en el Dockerfile y pruebas unitarias dentro del contenedor | `feature/docker-pruebas-y-dockerhub` | `Dockerfile`, `main.yml` |
+| Publicación de la imagen también en Docker Hub (opcional por secreto) | `feature/docker-pruebas-y-dockerhub` | `main.yml` |
+| 2 réplicas con rolling update y HPA por CPU (2 a 3 réplicas) | `feature/escalabilidad-e-istio` | `k8s/deployment.yaml`, `k8s/hpa.yaml` |
+| Malla Istio: gateway, balanceo, reintentos, outlier detection y mTLS | `feature/escalabilidad-e-istio` | `k8s/istio/*`, `k8s/namespace.yaml`, `scripts/install-istio.sh` |
+| Métricas de Istio publicadas en CloudWatch y widgets en el dashboard | `feature/escalabilidad-e-istio` | `scripts/istio-metrics.sh`, `monitoring/dashboard.json` |
+| Pruebas de aceptación con reversión automática del despliegue | `feature/pruebas-de-aceptacion-y-gobernanza` | `scripts/acceptance-tests.sh`, `main.yml` |
+| `CODEOWNERS` y plantilla de Pull Request | `feature/pruebas-de-aceptacion-y-gobernanza` | `.github/CODEOWNERS`, `.github/pull_request_template.md` |
+| `HEALTHCHECK` en la imagen de producción | `hotfix/dockerfile-healthcheck` | `Dockerfile` |
+
+### Cómo se ejecutan las pruebas dentro del contenedor
+El `Dockerfile` tiene una etapa `test` que ejecuta `./mvnw verify` (pruebas unitarias y verificación de cobertura de JaCoCo). No forma parte de la cadena de la imagen final. El pipeline la invoca con `target: test`; si una prueba falla, no se construye ni se publica la imagen. En local: `docker build --target test .`
+
+### Escalabilidad
+- `k8s/deployment.yaml`: 2 réplicas, estrategia `RollingUpdate` con `maxSurge: 1` y `maxUnavailable: 0`.
+- `k8s/hpa.yaml`: `HorizontalPodAutoscaler` entre 2 y 3 réplicas, con objetivo de 60 % de CPU sobre el `request` de 250m. k3s incluye metrics-server. El máximo es 3 por la memoria de la instancia `t3.medium`.
+- Verificación: `sudo k3s kubectl -n bdget get hpa,pods`.
+
+### Istio
+Los manifiestos están en `k8s/istio/`:
+
+| Recurso | Función |
+|---|---|
+| `Gateway` | Entrada a la malla por el ingress gateway (NodePort 30080; el puerto 80 lo usa Apache) |
+| `VirtualService` | Timeout de 10 s y 3 reintentos ante errores 5xx, fallos de conexión o resets |
+| `DestinationRule` | Balanceo `LEAST_REQUEST`, límites de conexión y expulsión temporal de pods con errores 5xx |
+| `PeerAuthentication` | mTLS en modo `PERMISSIVE` (en `STRICT` se rompería el acceso por el Service y las probes, que entran sin sidecar) |
+
+Instalación (una sola vez, por SSH en la EC2): `bash scripts/install-istio.sh`. Después hay que abrir el puerto **30080** en el Security Group y hacer un nuevo despliegue para que los pods reciban el sidecar (el namespace `bdget` tiene `istio-injection=enabled`). Si Istio no está instalado, el job `deploy` omite los manifiestos de la malla sin fallar.
+
+Las métricas del sidecar (`istio_requests_total`) se publican en CloudWatch (namespace `Bdget/Istio`) con `scripts/istio-metrics.sh` y se muestran en el dashboard `Bdget-Observabilidad`.
+
+### Pruebas de aceptación
+`scripts/acceptance-tests.sh` ejecuta 9 comprobaciones sobre el servicio desplegado (salud, base Oracle vía `/actuator/health`, listado, búsqueda, validación de entrada con respuesta 400, métricas de Prometheus y la ruta por el ingress gateway de Istio). Solo hacen lecturas o peticiones inválidas, por lo que no modifican datos. Si alguna falla, el pipeline ejecuta `rollout undo`, termina en rojo y no publica la página web ni las métricas.
+
+Limitación conocida: las pruebas corren después del rollout sobre la misma instancia, no en un entorno de staging separado; el `rollout undo` es lo que impide que una versión defectuosa quede activa.
+
+### Políticas de GitHub
+- `CODEOWNERS` y plantilla de Pull Request en `.github/`.
+- El ruleset `proteger-main` exige Pull Request y los checks obligatorios del pipeline.
+- El environment `produccion-simulada` es el que usa el job `deploy`.
+
+### Mapa de indicadores del encargo
+
+| Indicador | Dónde se evidencia |
+|---|---|
+| IE1 Esquema de branches | `main`, `develop`, `feature/*`, `hotfix/*` (sección Estrategia de Ramificación) |
+| IE2 Dockerfile | `Dockerfile` (multi-stage: dependencias, test, compilación, producción) |
+| IE3 Flujo con feature y hotfix por Pull Request | Pull Requests cerrados del repositorio |
+| IE4 GitHub Actions | `.github/workflows/main.yml` |
+| IE5 Documentación de ramas | Secciones Estrategia de Ramificación, Naming de Ramas y Control de Versiones |
+| IE6 Construcción de la imagen | Job `docker` |
+| IE7 Pruebas en el contenedor y publicación | Etapa `test`, job `docker`, GHCR y Docker Hub |
+| IE8 Análisis de código, dependencias y secretos | SonarCloud, Snyk, Dependabot, Trivy (imagen y secretos); HPA |
+| IE9 Disparadores y corte ante fallas críticas | `on: push` a `main` y `develop`, `pull_request` a `main`; `needs` entre jobs |
+| IE10 Despliegue en Kubernetes | `k8s/` y job `deploy` |
+| IE12 Istio y CloudWatch | `k8s/istio/`, `monitoring/dashboard.json`, `scripts/istio-metrics.sh` |
+| IE13 Pruebas de aceptación y políticas de GitHub | `scripts/acceptance-tests.sh`, ruleset, `CODEOWNERS`, environment `produccion-simulada` |
+
+Nota: el enunciado menciona SonarQube; este proyecto usa **SonarCloud**, la versión en la nube de la misma herramienta.
+
 ## Secretos requeridos en GitHub
 En `Settings → Secrets and variables → Actions`:
 
@@ -403,6 +473,8 @@ En `Settings → Secrets and variables → Actions`:
 | `DB_USERNAME` | Usuario de la base de datos |
 | `DB_PASSWORD` | Contraseña de la base de datos |
 | `DB_WALLET_ZIP_B64` | Wallet de Oracle en ZIP codificado en base64 |
+| `DOCKERHUB_USERNAME` (opcional) | Usuario de Docker Hub; si no existe, la imagen solo se publica en GHCR |
+| `DOCKERHUB_TOKEN` (opcional) | Token de acceso de Docker Hub |
 | `EC2_HOST` | IP pública (elástica) de la instancia EC2 de despliegue |
 | `EC2_SSH_KEY` | Llave privada SSH (`.pem`) para conectarse a la EC2 |
 | `EC2_USER` (opcional) | Usuario SSH de la EC2; si no existe se usa `ec2-user` |
@@ -459,11 +531,17 @@ Se utilizó IA (Claude, de Anthropic) como apoyo técnico en las evaluaciones 2 
 - Ayudar a diagnosticar errores (por ejemplo, el archivo `.trivyignore` que no se estaba subiendo al repositorio).
 - Redactar un borrador de las secciones técnicas de este README y revisar ortografía.
 
+En la **Evaluación Final Transversal** se usó IA (Claude, de Anthropic) para revisar el proyecto frente a la pauta y generar el borrador de: la etapa `test` del Dockerfile, la publicación en Docker Hub, el job de escaneo de secretos, el HPA, los manifiestos de Istio, los scripts `install-istio.sh`, `istio-metrics.sh` y `acceptance-tests.sh`, `CODEOWNERS`, la plantilla de Pull Request y la sección documental de la EFT en este README.
+
 En la **Evaluación 2** se usó para la plantilla del workflow, el `Dockerfile`, el `docker-compose.yml`, `dependabot.yml`, pruebas unitarias adicionales, la orientación sobre Snyk y SonarCloud y la página `web/index.html`.
 
 Todo el contenido generado fue revisado, ejecutado y validado por mí: el pipeline corrió completo en `main`, el pod quedó en Running y las alarmas y el dashboard se probaron en AWS. **Las conclusiones y la reflexión personal fueron redactadas sin apoyo de IA.** Más información sobre uso ético de IA: https://bibliotecas.duoc.cl/ia
 
 ## Conclusiones y Reflexión Personal
+
+### Evaluación Final Transversal
+
+<!-- Escribe aquí tu reflexión personal de la EFT, sin apoyo de IA (aprendizaje y contribución al proyecto). -->
 
 ### Evaluación 3
 
