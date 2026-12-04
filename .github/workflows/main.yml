@@ -321,7 +321,7 @@ jobs:
         run: |
           sed "s|__APP_IMAGE__|${APP_IMAGE}|" k8s/deployment.yaml > k8s/deployment.rendered.yaml
           ssh ec2 'rm -rf ~/bdget && mkdir -p ~/bdget/k8s ~/bdget/wallet'
-          scp k8s/namespace.yaml k8s/service.yaml k8s/deployment.rendered.yaml ec2:~/bdget/k8s/
+          scp k8s/namespace.yaml k8s/service.yaml k8s/hpa.yaml k8s/deployment.rendered.yaml ec2:~/bdget/k8s/
           scp -r wallet/. ec2:~/bdget/wallet/
 
       - name: Crear namespace y secretos en Kubernetes
@@ -340,7 +340,7 @@ jobs:
       - name: Aplicar manifiestos y esperar el rollout
         run: |
           K='sudo k3s kubectl'
-          ssh ec2 "$K apply -f ~/bdget/k8s/service.yaml -f ~/bdget/k8s/deployment.rendered.yaml"
+          ssh ec2 "$K apply -f ~/bdget/k8s/service.yaml -f ~/bdget/k8s/deployment.rendered.yaml -f ~/bdget/k8s/hpa.yaml"
           if ! ssh ec2 "$K rollout status deployment/bdget -n bdget --timeout=300s"; then
             echo "El rollout fallo. Estado y logs:"
             ssh ec2 "$K get pods -n bdget; $K describe pods -n bdget | tail -40; $K logs deployment/bdget -n bdget --tail=100" || true
