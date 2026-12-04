@@ -34,6 +34,28 @@ jobs:
         run: python3 scripts/audit-k8s.py k8s
 
   # ---------------------------------------------------------------
+  # 0b) Escaneo de secretos (claves, tokens, contrasenas) en todo el
+  #     repositorio con Trivy. Si encuentra uno, el pipeline se detiene.
+  # ---------------------------------------------------------------
+  secret-scan:
+    name: Escaneo de secretos
+    needs: policy-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Buscar secretos en el repositorio (Trivy)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          version: v0.69.3
+          scanners: secret
+          exit-code: '1'
+          format: table
+
+  # ---------------------------------------------------------------
   # 1) Escaneo de seguridad con Snyk. Falla (y bloquea el pipeline)
   #    si encuentra vulnerabilidades altas o criticas (IE3).
   # ---------------------------------------------------------------
@@ -86,7 +108,7 @@ jobs:
   # ---------------------------------------------------------------
   test:
     name: Run Tests with JaCoCo
-    needs: snyk-scan
+    needs: [snyk-scan, secret-scan]
     runs-on: ubuntu-latest
     outputs:
       coverage: ${{ steps.cov.outputs.coverage }}
@@ -192,6 +214,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
     outputs:
       image: ${{ steps.meta.outputs.image }}
     steps:
@@ -206,6 +230,17 @@ jobs:
         run: |
           echo "image=${IMAGE_NAME}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "latest=${IMAGE_NAME}:latest" >> "$GITHUB_OUTPUT"
+          # Etiquetas a publicar: GHCR siempre; Docker Hub solo si existe el secreto.
+          {
+            echo "publish_tags<<EOF"
+            echo "${IMAGE_NAME}:${GITHUB_SHA}"
+            echo "${IMAGE_NAME}:latest"
+            if [ -n "${DOCKERHUB_USER}" ]; then
+              echo "docker.io/${DOCKERHUB_USER}/bdget:${GITHUB_SHA}"
+              echo "docker.io/${DOCKERHUB_USER}/bdget:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Configurar Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -217,6 +252,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login en Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DOCKERHUB_USER != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 0. Pruebas unitarias DENTRO del contenedor (etapa "test" del Dockerfile).
+      #    Si una prueba falla, la construccion falla y no se publica nada.
+      - name: Ejecutar pruebas unitarias dentro del contenedor
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          target: test
+          push: false
+          cache-from: type=gha
 
       # 1. Se construye la imagen SIN publicarla (queda solo en el runner).
       - name: Construir imagen (sin publicar)
@@ -246,15 +298,13 @@ jobs:
           format: table
 
       # 3. Solo si el escaneo paso y estamos en main, se publica en GHCR.
-      - name: Publicar imagen en GHCR (solo main)
+      - name: Publicar imagen en GHCR y Docker Hub (solo main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: true
-          tags: |
-            ${{ steps.meta.outputs.image }}
-            ${{ steps.meta.outputs.latest }}
+          tags: ${{ steps.meta.outputs.publish_tags }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -321,7 +371,9 @@ jobs:
         run: |
           sed "s|__APP_IMAGE__|${APP_IMAGE}|" k8s/deployment.yaml > k8s/deployment.rendered.yaml
           ssh ec2 'rm -rf ~/bdget && mkdir -p ~/bdget/k8s ~/bdget/wallet'
-          scp k8s/namespace.yaml k8s/service.yaml k8s/deployment.rendered.yaml ec2:~/bdget/k8s/
+          ssh ec2 'mkdir -p ~/bdget/k8s/istio'
+          scp k8s/namespace.yaml k8s/service.yaml k8s/hpa.yaml k8s/deployment.rendered.yaml ec2:~/bdget/k8s/
+          scp k8s/istio/*.yaml ec2:~/bdget/k8s/istio/
           scp -r wallet/. ec2:~/bdget/wallet/
 
       - name: Crear namespace y secretos en Kubernetes
@@ -340,10 +392,25 @@ jobs:
       - name: Aplicar manifiestos y esperar el rollout
         run: |
           K='sudo k3s kubectl'
-          ssh ec2 "$K apply -f ~/bdget/k8s/service.yaml -f ~/bdget/k8s/deployment.rendered.yaml"
+          ssh ec2 "$K apply -f ~/bdget/k8s/service.yaml -f ~/bdget/k8s/deployment.rendered.yaml -f ~/bdget/k8s/hpa.yaml"
+          # Malla Istio: solo si esta instalado en el cluster (scripts/install-istio.sh)
+          ssh ec2 "if $K get crd virtualservices.networking.istio.io >/dev/null 2>&1; then $K apply -f ~/bdget/k8s/istio/; else echo 'Istio no instalado: se omiten los manifiestos de la malla'; fi"
           if ! ssh ec2 "$K rollout status deployment/bdget -n bdget --timeout=300s"; then
             echo "El rollout fallo. Estado y logs:"
             ssh ec2 "$K get pods -n bdget; $K describe pods -n bdget | tail -40; $K logs deployment/bdget -n bdget --tail=100" || true
+            ssh ec2 "$K rollout undo deployment/bdget -n bdget" || true
+            exit 1
+          fi
+
+      # Pruebas de aceptacion. Si alguna falla, se revierte el despliegue
+      # (rollout undo) y el job termina en rojo: la version no queda en produccion
+      # y la pagina web ni las metricas se publican.
+      - name: Pruebas de aceptacion (bloquean la promocion a produccion)
+        run: |
+          K='sudo k3s kubectl'
+          scp scripts/acceptance-tests.sh ec2:/tmp/acceptance-tests.sh
+          if ! ssh ec2 'bash /tmp/acceptance-tests.sh; rc=$?; rm -f /tmp/acceptance-tests.sh; exit $rc'; then
+            echo "Pruebas de aceptacion fallidas: se revierte el despliegue."
             ssh ec2 "$K rollout undo deployment/bdget -n bdget" || true
             exit 1
           fi
@@ -370,12 +437,19 @@ jobs:
           scp scripts/publish-observability.sh scripts/health-metric.sh monitoring/dashboard.json ec2:/tmp/
           ssh ec2 "bash /tmp/publish-observability.sh ${DURATION} ${COVERAGE}; rm -f /tmp/publish-observability.sh"
 
+      # Metricas de la malla Istio (sidecar Envoy) hacia CloudWatch.
+      - name: Publicar metricas de Istio en CloudWatch
+        continue-on-error: true
+        run: |
+          scp scripts/istio-metrics.sh ec2:/tmp/istio-metrics.sh
+          ssh ec2 'bash /tmp/istio-metrics.sh; rm -f /tmp/istio-metrics.sh'
+
       - name: Resumen del despliegue
         run: |
           echo "### Despliegue exitoso en AWS EC2" >> "$GITHUB_STEP_SUMMARY"
           echo "- Commit: \`${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Imagen: \`${APP_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Orquestador: Kubernetes (k3s), namespace bdget" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Orquestador: Kubernetes (k3s), namespace bdget (HPA 2-3 replicas, malla Istio)" >> "$GITHUB_STEP_SUMMARY"
           echo "- Health: puerto 8081, ruta /api/health" >> "$GITHUB_STEP_SUMMARY"
           echo "- Pagina web: puerto 80" >> "$GITHUB_STEP_SUMMARY"
           echo "- Tiempo de despliegue: ${DEPLOY_SECONDS:-n/d} s | Cobertura: ${COVERAGE}%" >> "$GITHUB_STEP_SUMMARY"

@@ -5,6 +5,14 @@ COPY pom.xml mvnw ./
 COPY .mvn .mvn
 RUN chmod +x mvnw && ./mvnw dependency:go-offline -B
 
+# Etapa de pruebas: ejecuta las pruebas unitarias + cobertura DENTRO del contenedor.
+# No forma parte de la imagen final; el pipeline la invoca con --target test.
+FROM eclipse-temurin:17-jdk AS test
+WORKDIR /app
+COPY --from=dependencies /root/.m2 /root/.m2
+COPY . .
+RUN chmod +x mvnw && ./mvnw -B clean verify
+
 # Etapa de compilacion
 FROM eclipse-temurin:17-jdk AS compile
 WORKDIR /app
