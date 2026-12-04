@@ -321,7 +321,9 @@ jobs:
         run: |
           sed "s|__APP_IMAGE__|${APP_IMAGE}|" k8s/deployment.yaml > k8s/deployment.rendered.yaml
           ssh ec2 'rm -rf ~/bdget && mkdir -p ~/bdget/k8s ~/bdget/wallet'
+          ssh ec2 'mkdir -p ~/bdget/k8s/istio'
           scp k8s/namespace.yaml k8s/service.yaml k8s/hpa.yaml k8s/deployment.rendered.yaml ec2:~/bdget/k8s/
+          scp k8s/istio/*.yaml ec2:~/bdget/k8s/istio/
           scp -r wallet/. ec2:~/bdget/wallet/
 
       - name: Crear namespace y secretos en Kubernetes
@@ -341,6 +343,8 @@ jobs:
         run: |
           K='sudo k3s kubectl'
           ssh ec2 "$K apply -f ~/bdget/k8s/service.yaml -f ~/bdget/k8s/deployment.rendered.yaml -f ~/bdget/k8s/hpa.yaml"
+          # Malla Istio: solo si esta instalado en el cluster (scripts/install-istio.sh)
+          ssh ec2 "if $K get crd virtualservices.networking.istio.io >/dev/null 2>&1; then $K apply -f ~/bdget/k8s/istio/; else echo 'Istio no instalado: se omiten los manifiestos de la malla'; fi"
           if ! ssh ec2 "$K rollout status deployment/bdget -n bdget --timeout=300s"; then
             echo "El rollout fallo. Estado y logs:"
             ssh ec2 "$K get pods -n bdget; $K describe pods -n bdget | tail -40; $K logs deployment/bdget -n bdget --tail=100" || true
@@ -370,12 +374,19 @@ jobs:
           scp scripts/publish-observability.sh scripts/health-metric.sh monitoring/dashboard.json ec2:/tmp/
           ssh ec2 "bash /tmp/publish-observability.sh ${DURATION} ${COVERAGE}; rm -f /tmp/publish-observability.sh"
 
+      # Metricas de la malla Istio (sidecar Envoy) hacia CloudWatch.
+      - name: Publicar metricas de Istio en CloudWatch
+        continue-on-error: true
+        run: |
+          scp scripts/istio-metrics.sh ec2:/tmp/istio-metrics.sh
+          ssh ec2 'bash /tmp/istio-metrics.sh; rm -f /tmp/istio-metrics.sh'
+
       - name: Resumen del despliegue
         run: |
           echo "### Despliegue exitoso en AWS EC2" >> "$GITHUB_STEP_SUMMARY"
           echo "- Commit: \`${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Imagen: \`${APP_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Orquestador: Kubernetes (k3s), namespace bdget" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Orquestador: Kubernetes (k3s), namespace bdget (HPA 2-3 replicas, malla Istio)" >> "$GITHUB_STEP_SUMMARY"
           echo "- Health: puerto 8081, ruta /api/health" >> "$GITHUB_STEP_SUMMARY"
           echo "- Pagina web: puerto 80" >> "$GITHUB_STEP_SUMMARY"
           echo "- Tiempo de despliegue: ${DEPLOY_SECONDS:-n/d} s | Cobertura: ${COVERAGE}%" >> "$GITHUB_STEP_SUMMARY"
