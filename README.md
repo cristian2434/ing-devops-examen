@@ -134,7 +134,9 @@ Ejemplos reales usados en este repositorio:
 ```
 .github/
 ├── dependabot.yml        # Actualización automática de dependencias
-└── workflows/main.yml    # Pipeline CI/CD (7 jobs)
+├── workflows/main.yml    # Pipeline CI/CD (8 jobs)
+├── CODEOWNERS            # Propietarios que deben revisar los cambios
+└── pull_request_template.md  # Plantilla de Pull Request
 docs/img/                 # Capturas de evidencia del pipeline
 src/main/java/com/example/bdget/
 ├── controller/           # Endpoints REST (StudentController, HealthController)
@@ -147,9 +149,10 @@ src/test/java/com/example/bdget/
 web/                      # Página estática publicada en Apache (EC2)
 Dockerfile                # Imagen multi-etapa
 docker-compose.yml        # Ejecución local (el despliegue real usa k8s/)
-k8s/                      # Manifiestos de Kubernetes (namespace, service, deployment)
+k8s/                      # Manifiestos de Kubernetes (namespace, service, deployment, hpa)
+k8s/istio/                # Malla Istio (gateway, virtualservice, destinationrule, peerauthentication)
 monitoring/dashboard.json # Dashboard de CloudWatch versionado
-scripts/                  # audit-k8s.py, publish-observability.sh, health-metric.sh
+scripts/                  # audit-k8s.py, acceptance-tests.sh, install-istio.sh, istio-metrics.sh, publish-observability.sh, health-metric.sh
 .trivyignore              # CVE aceptados para Trivy, con vencimiento
 .snyk                     # Política de Snyk (riesgos aceptados con vencimiento)
 ```
@@ -177,16 +180,18 @@ Este repositorio extiende el pipeline de la Evaluación 2 con tres capas nuevas:
 ```mermaid
 flowchart LR
     DEV[Commit / Pull Request<br/>develop → main] --> POL[Auditoría de políticas K8s<br/>scripts/audit-k8s.py]
+    POL --> SEC[Escaneo de secretos<br/>Trivy]
     POL --> SNYK[Snyk<br/>dependencias y código]
+    SEC --> TEST
     SNYK --> TEST[JUnit + JaCoCo<br/>cobertura mínima 70 %]
     TEST --> SONAR[SonarCloud<br/>Quality Gate]
     SONAR --> JAR[Build JAR]
-    JAR --> IMG[Build Docker + Trivy<br/>bloquea CRITICAL]
-    IMG --> GHCR[(GHCR<br/>imagen etiquetada con SHA)]
-    GHCR --> DEPLOY[Deploy por SSH<br/>kubectl apply + rollout status]
+    JAR --> IMG[Pruebas en contenedor<br/>+ Build Docker + Trivy<br/>bloquea CRITICAL]
+    IMG --> GHCR[(GHCR y Docker Hub<br/>imagen etiquetada con SHA)]
+    GHCR --> DEPLOY[Deploy por SSH<br/>kubectl apply + rollout status<br/>+ pruebas de aceptación]
 
     subgraph EC2[EC2 AWS Academy · t3.medium]
-        K3S[k3s · namespace bdget<br/>Deployment + Service]
+        K3S[k3s · namespace bdget<br/>Deployment + Service + HPA<br/>Istio opcional]
         AGENT[Agente CloudWatch<br/>memoria, disco y logs]
         HEALTH[Timer systemd<br/>HealthUp cada minuto]
     end
@@ -221,21 +226,22 @@ Los jobs de calidad y seguridad están encadenados con `needs`, de modo que **el
 
 El pipeline está definido en `.github/workflows/main.yml`. Se ejecuta en cada **push a `main` y `develop`** y en cada **Pull Request hacia `main`**. Si llega un nuevo push a la misma rama, se cancela la ejecución anterior (`concurrency`).
 
-Los siete jobs están **encadenados con `needs`**: cada uno solo corre si el anterior terminó bien. Si uno falla, los siguientes se omiten.
+Los ocho jobs están **encadenados con `needs`**: cada uno solo corre si los anteriores terminaron bien (`secret-scan` y `snyk-scan` corren en paralelo tras la auditoría). Si uno falla, los siguientes se omiten.
 
 ```
-Auditoría de políticas K8s → Snyk → JaCoCo → SonarCloud → Build JAR → Build Docker Image (+ Trivy) → Deploy (Kubernetes k3s)
+Auditoría de políticas K8s → (Escaneo de secretos + Snyk) → JaCoCo → SonarCloud → Build JAR → Build Docker Image (+ Trivy) → Deploy (Kubernetes k3s)
 ```
 
 | Job | Qué hace | Indicador |
 |---|---|---|
 | `policy-audit` | Ejecuta `python3 scripts/audit-k8s.py k8s` y falla si algún manifiesto incumple una política. | IE5, IE6 |
+| `secret-scan` | Escanea todo el repositorio con Trivy en busca de claves, tokens y contraseñas (`scanners: secret`, `exit-code: 1`). Si encuentra un secreto, el pipeline se detiene. | EFT |
 | `snyk-scan` | `snyk test` (dependencias) y `snyk code test` (código). Falla con severidad **alta o crítica**. Guarda el reporte JSON como artefacto. | IE5, IE6 |
 | `test` | `mvn clean verify`: 19 pruebas unitarias y verificación de cobertura con JaCoCo (mínimo 70 %). Calcula la cobertura total y la entrega al job de despliegue. | IE3, IE6 |
 | `sonar` | Análisis de calidad con SonarCloud y espera el Quality Gate (`sonar.qualitygate.wait=true`). | IE5, IE6 |
 | `build` | Empaqueta el JAR y lo sube como artefacto. | IE2 |
-| `docker` | Construye la imagen **sin publicarla**, la escanea con Trivy (`severity: CRITICAL`, `ignore-unfixed`, `exit-code: 1`) y solo si pasa, y estamos en `main`, la publica en GHCR. | IE5, IE6 |
-| `deploy` | Solo en push a `main`, con el entorno `produccion-simulada`. Por SSH a la EC2: crea el namespace y los Secrets (wallet de Oracle y credenciales, desde los secretos de GitHub), aplica los manifiestos, espera el rollout (con `rollout undo` si falla), hace una prueba de humo a `/api/health`, publica la página web y **publica el tiempo de despliegue, la cobertura y el dashboard en CloudWatch**. | IE2, IE3 |
+| `docker` | Primero ejecuta las **pruebas unitarias dentro del contenedor** (etapa `test` del Dockerfile). Luego construye la imagen **sin publicarla**, la escanea con Trivy (`severity: CRITICAL`, `ignore-unfixed`, `exit-code: 1`) y solo si pasa, y estamos en `main`, la publica en GHCR y, si existen los secretos `DOCKERHUB_*`, también en Docker Hub. | IE5, IE6, EFT |
+| `deploy` | Solo en push a `main`, con el entorno `produccion-simulada`. Por SSH a la EC2: crea el namespace y los Secrets (wallet de Oracle y credenciales, desde los secretos de GitHub), aplica los manifiestos, espera el rollout (con `rollout undo` si falla), ejecuta las **pruebas de aceptación** (`scripts/acceptance-tests.sh`; si fallan, `rollout undo` y el job termina en rojo), hace una prueba de humo a `/api/health`, publica la página web y **publica el tiempo de despliegue, la cobertura y el dashboard en CloudWatch**. Si Istio está instalado, aplica también `k8s/istio/` y publica sus métricas. | IE2, IE3, EFT |
 
 En un Pull Request el pipeline llega hasta `docker` (construye y escanea la imagen sin publicarla); el despliegue ocurre únicamente tras el merge a `main`.
 
@@ -267,6 +273,30 @@ El paquete de la imagen en GHCR es público, por lo que el clúster la descarga 
 
 ![Pod en Running y health en UP tras el merge a main](docs/img/ie2-main-final-pod-running-health-up.png)
 ![Paquete público en GHCR](docs/img/ie2-paquete-ghcr-publico.png)
+
+---
+
+## Evaluación Final Transversal (EFT)
+
+La EFT agrega al pipeline de la Evaluación 3 tres cosas: **más controles antes de producción**, **escalado y malla de servicios** en Kubernetes y **un flujo de ramas con Pull Requests**.
+
+| Qué se agregó | Dónde está | Qué decide |
+|---|---|---|
+| Escaneo de secretos | Job `secret-scan` (Trivy, `scanners: secret`) | Detiene el pipeline si hay claves, tokens o contraseñas en el repositorio. |
+| Pruebas dentro del contenedor | Etapa `test` del `Dockerfile`, invocada en el job `docker` | Si una prueba falla, la imagen no se construye ni se publica. |
+| Publicación en Docker Hub | Job `docker`, solo en `main` y solo si existen `DOCKERHUB_USERNAME` y `DOCKERHUB_TOKEN` | Publica la misma imagen (etiqueta SHA y `latest`) además de GHCR. |
+| Autoescalado (HPA) | `k8s/hpa.yaml` | Entre 2 y 3 réplicas, escala al pasar 60 % de uso de CPU respecto del `request` (250m). |
+| Pruebas de aceptación | `scripts/acceptance-tests.sh`, paso dentro del job `deploy` | 9 pruebas contra la API desplegada (health, lista, búsqueda, validación 400, métricas, camino por Istio). Si alguna falla, `rollout undo` y el job termina en rojo. |
+| Malla Istio | `k8s/istio/` y `scripts/install-istio.sh` | Gateway en NodePort 30080, VirtualService con timeout de 10 s y 3 reintentos, DestinationRule con balanceo `LEAST_REQUEST` y expulsión de pods con errores 5xx, y mTLS en modo `PERMISSIVE`. |
+| Revisión obligatoria | `.github/CODEOWNERS` y `.github/pull_request_template.md` | Define quién debe revisar cambios en workflows, `k8s/` y `scripts/`, y estandariza la descripción de cada PR. |
+
+**Decisiones de diseño**
+- `LEAST_REQUEST` reparte cada solicitud al pod con menos solicitudes activas, lo que sirve cuando algunas peticiones (consultas a Oracle) tardan más que otras.
+- Se eligieron 2 a 3 réplicas porque la instancia es una `t3.medium`: dos réplicas dan continuidad si un pod cae y el máximo de tres evita agotar la memoria del nodo.
+- mTLS está en `PERMISSIVE` y no en `STRICT` porque el Service `LoadBalancer` (puerto 8081) y las probes entran sin sidecar; `STRICT` cortaría ese acceso.
+- Istio es **opcional en el despliegue**: el pipeline solo aplica `k8s/istio/` si los CRD de Istio existen en el clúster. Se instala una sola vez en la EC2 con `bash scripts/install-istio.sh` y requiere abrir el puerto 30080 en el Security Group.
+
+**Flujo de ramas de la EFT.** Cada cambio se hizo en una rama (`hotfix/` o `feature/`), se integró a `develop` mediante Pull Request y el hotfix se devolvió a `develop` con un back-merge. La entrega final va de `develop` a `main` con un Pull Request de tipo *merge commit*, y no se elimina `develop`. Los PR usan la plantilla de `.github/pull_request_template.md`.
 
 ---
 
@@ -405,6 +435,8 @@ En `Settings → Secrets and variables → Actions`:
 | `DB_WALLET_ZIP_B64` | Wallet de Oracle en ZIP codificado en base64 |
 | `EC2_HOST` | IP pública (elástica) de la instancia EC2 de despliegue |
 | `EC2_SSH_KEY` | Llave privada SSH (`.pem`) para conectarse a la EC2 |
+| `DOCKERHUB_USERNAME` (opcional) | Usuario de Docker Hub; si no existe, la imagen solo se publica en GHCR |
+| `DOCKERHUB_TOKEN` (opcional) | Token de acceso de Docker Hub |
 | `EC2_USER` (opcional) | Usuario SSH de la EC2; si no existe se usa `ec2-user` |
 
 El wallet contiene solo `cwallet.sso`, `tnsnames.ora` y `sqlnet.ora`, con `sqlnet.ora` apuntando a `/app/wallet`, donde el Deployment lo monta. Ningún secreto ni el wallet están en el repositorio.
@@ -420,7 +452,7 @@ El wallet contiene solo `cwallet.sso`, `tnsnames.ora` y `sqlnet.ora`, con `sqlne
 
 ## Entorno de despliegue en AWS EC2
 - **AMI:** Amazon Linux 2023, tipo **`t3.medium`** (4 GB de RAM, necesarios para k3s, la aplicación y el agente), con IP elástica.
-- **Security Group:** entrada TCP 22 (SSH, usado por el pipeline), TCP 8081 (la API) y TCP 80 (página web en Apache).
+- **Security Group:** entrada TCP 22 (SSH, usado por el pipeline), TCP 8081 (la API) y TCP 80 (página web en Apache) y TCP 30080 (ingress gateway de Istio, solo para la demostración).
 - **Preparación única de la instancia:**
 ```bash
 # k3s sin Traefik (el puerto 80 lo usa Apache)
@@ -448,6 +480,7 @@ sudo dnf install -y amazon-cloudwatch-agent
 - **Página web de despliegue**: `web/index.html`, página estática que resume el pipeline y se publica automáticamente en Apache desde el job `deploy`.
 - **Observabilidad**: `spring-boot-starter-actuator` y `micrometer-registry-prometheus`; se exponen solo `health`, `info` y `prometheus`.
 - **Cumplimiento**: `scripts/audit-k8s.py` (9 políticas sobre los manifiestos) y escaneo de la imagen con Trivy.
+- **EFT**: escaneo de secretos, pruebas dentro del contenedor, HPA, malla Istio, pruebas de aceptación con rollback, CODEOWNERS y plantilla de PR (ver sección *Evaluación Final Transversal*).
 - **Despliegue**: manifiestos de Kubernetes en `k8s/` y dashboard de CloudWatch en `monitoring/dashboard.json`.
 
 ## Declaración de Uso de Inteligencia Artificial
