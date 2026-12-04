@@ -192,6 +192,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
     outputs:
       image: ${{ steps.meta.outputs.image }}
     steps:
@@ -206,6 +208,17 @@ jobs:
         run: |
           echo "image=${IMAGE_NAME}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "latest=${IMAGE_NAME}:latest" >> "$GITHUB_OUTPUT"
+          # Etiquetas a publicar: GHCR siempre; Docker Hub solo si existe el secreto.
+          {
+            echo "publish_tags<<EOF"
+            echo "${IMAGE_NAME}:${GITHUB_SHA}"
+            echo "${IMAGE_NAME}:latest"
+            if [ -n "${DOCKERHUB_USER}" ]; then
+              echo "docker.io/${DOCKERHUB_USER}/bdget:${GITHUB_SHA}"
+              echo "docker.io/${DOCKERHUB_USER}/bdget:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Configurar Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -217,6 +230,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login en Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DOCKERHUB_USER != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # 0. Pruebas unitarias DENTRO del contenedor (etapa "test" del Dockerfile).
       #    Si una prueba falla, la construccion falla y no se publica nada.
@@ -256,15 +276,13 @@ jobs:
           format: table
 
       # 3. Solo si el escaneo paso y estamos en main, se publica en GHCR.
-      - name: Publicar imagen en GHCR (solo main)
+      - name: Publicar imagen en GHCR y Docker Hub (solo main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: true
-          tags: |
-            ${{ steps.meta.outputs.image }}
-            ${{ steps.meta.outputs.latest }}
+          tags: ${{ steps.meta.outputs.publish_tags }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
