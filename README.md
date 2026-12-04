@@ -214,7 +214,7 @@ Los jobs de calidad y seguridad están encadenados con `needs`, de modo que **el
 | JUnit + JaCoCo | Job `test` | Bloquea si la cobertura de líneas baja de 70 %. Además publica el porcentaje medido, que se usa en el dashboard. | IE3, IE6 |
 | SonarCloud | Job `sonar` | Espera el Quality Gate; si falla, se detiene el pipeline. | IE5, IE6 |
 | Trivy | Job `docker` | Escanea la imagen **antes** de subirla a GHCR; una vulnerabilidad `CRITICAL` con parche disponible detiene el pipeline. | IE5, IE6 |
-| Branch protection (`proteger-main`) | Settings → Rules | Exige Pull Request y los 5 checks obligatorios (ver más abajo). | IE5 |
+| Branch protection (`proteger-main`) | Settings → Rules | Exige Pull Request y los 6 checks obligatorios (ver más abajo). | IE5 |
 | k3s (Kubernetes) | Job `deploy` | `kubectl apply` y `rollout status`; si el rollout falla, ejecuta `rollout undo` y marca el job en rojo. | IE2 |
 | Spring Boot Actuator + Micrometer | `pom.xml` y `application.properties` | Expone solo `health`, `info` y `prometheus`. `/actuator/health` alimenta la disponibilidad. | IE1 |
 | Agente de CloudWatch | EC2 | Envía memoria y disco, y los logs de los pods al grupo `/bdget/app`. | IE1 |
@@ -353,7 +353,7 @@ Las políticas se aplican de forma automática; ninguna depende de una revisión
 
 2. **Escaneo de la imagen con Trivy** antes de publicarla. Los dos CVE de Spring Framework sin parche de código abierto (CVE-2026-47884 y CVE-2026-47890) están aceptados en `.trivyignore` con **fecha de vencimiento (31-01-2027)**: pasada la fecha, Trivy vuelve a bloquear y obliga a revisarlos. La API solo tiene controladores REST, sin `XsltView`, vistas ni Server-Sent Events, que es lo que esas vulnerabilidades requieren. Cualquier otro hallazgo crítico con parche sigue bloqueando.
 3. **Snyk, JaCoCo y SonarCloud** como se describe en las secciones siguientes.
-4. **Ruleset `proteger-main`** (activo, sin excepciones): exige Pull Request, bloquea los force push y exige **cinco checks obligatorios**: `Snyk Security Scan`, `Run Tests with JaCoCo`, `SonarCloud Analysis`, `Auditoria de politicas K8s` y `Build Docker Image` (este último incluye el escaneo de Trivy).
+4. **Ruleset `proteger-main`** (activo, sin excepciones): exige Pull Request, bloquea los force push y exige **seis checks obligatorios**: `Snyk Security Scan`, `Run Tests with JaCoCo`, `SonarCloud Analysis`, `Auditoria de politicas K8s`, `Escaneo de secretos` y `Build Docker Image` (este último incluye el escaneo de Trivy).
 
 ![Ruleset con los 5 checks obligatorios](docs/img/ie5-ruleset-5-checks.png)
 ![Ruleset: reglas activas](docs/img/ie5-ruleset-reglas-activas.png)
