@@ -108,7 +108,7 @@ jobs:
   # ---------------------------------------------------------------
   test:
     name: Run Tests with JaCoCo
-    needs: snyk-scan
+    needs: [snyk-scan, secret-scan]
     runs-on: ubuntu-latest
     outputs:
       coverage: ${{ steps.cov.outputs.coverage }}
