@@ -34,6 +34,28 @@ jobs:
         run: python3 scripts/audit-k8s.py k8s
 
   # ---------------------------------------------------------------
+  # 0b) Escaneo de secretos (claves, tokens, contrasenas) en todo el
+  #     repositorio con Trivy. Si encuentra uno, el pipeline se detiene.
+  # ---------------------------------------------------------------
+  secret-scan:
+    name: Escaneo de secretos
+    needs: policy-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Buscar secretos en el repositorio (Trivy)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          version: v0.69.3
+          scanners: secret
+          exit-code: '1'
+          format: table
+
+  # ---------------------------------------------------------------
   # 1) Escaneo de seguridad con Snyk. Falla (y bloquea el pipeline)
   #    si encuentra vulnerabilidades altas o criticas (IE3).
   # ---------------------------------------------------------------
