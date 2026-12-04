@@ -1,0 +1,22 @@
+# Enrutamiento, timeout y reintentos a nivel de red.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: bdget
+  namespace: bdget
+spec:
+  hosts:
+    - "*"
+  gateways:
+    - bdget-gateway
+  http:
+    - route:
+        - destination:
+            host: bdget.bdget.svc.cluster.local
+            port:
+              number: 8081
+      timeout: 10s
+      retries:
+        attempts: 3
+        perTryTimeout: 3s
+        retryOn: 5xx,connect-failure,reset

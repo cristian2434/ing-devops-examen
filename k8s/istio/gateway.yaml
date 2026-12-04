@@ -1,0 +1,17 @@
+# Puerta de entrada de la malla. El Service del ingress gateway se expone
+# como NodePort 30080 (el puerto 80 de la EC2 lo usa Apache).
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: bdget-gateway
+  namespace: bdget
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - "*"
