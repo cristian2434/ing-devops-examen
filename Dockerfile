@@ -24,4 +24,6 @@ ENV TNS_ADMIN=/app/wallet
 RUN useradd -r -u 1001 appuser
 USER appuser
 EXPOSE 8081
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD curl -fsS http://localhost:8081/api/health || exit 1
 ENTRYPOINT ["java", "-jar", "/app/bdget.jar"]
