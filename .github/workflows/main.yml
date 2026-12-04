@@ -218,6 +218,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # 0. Pruebas unitarias DENTRO del contenedor (etapa "test" del Dockerfile).
+      #    Si una prueba falla, la construccion falla y no se publica nada.
+      - name: Ejecutar pruebas unitarias dentro del contenedor
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          target: test
+          push: false
+          cache-from: type=gha
+
       # 1. Se construye la imagen SIN publicarla (queda solo en el runner).
       - name: Construir imagen (sin publicar)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
