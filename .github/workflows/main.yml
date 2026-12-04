@@ -402,6 +402,19 @@ jobs:
             exit 1
           fi
 
+      # Pruebas de aceptacion. Si alguna falla, se revierte el despliegue
+      # (rollout undo) y el job termina en rojo: la version no queda en produccion
+      # y la pagina web ni las metricas se publican.
+      - name: Pruebas de aceptacion (bloquean la promocion a produccion)
+        run: |
+          K='sudo k3s kubectl'
+          scp scripts/acceptance-tests.sh ec2:/tmp/acceptance-tests.sh
+          if ! ssh ec2 'bash /tmp/acceptance-tests.sh; rc=$?; rm -f /tmp/acceptance-tests.sh; exit $rc'; then
+            echo "Pruebas de aceptacion fallidas: se revierte el despliegue."
+            ssh ec2 "$K rollout undo deployment/bdget -n bdget" || true
+            exit 1
+          fi
+
       # Prueba de humo ejecutada dentro de la EC2 (loopback): evita enviar
       # trafico HTTP en claro por internet y no dispara la regla S5332 de Sonar.
       - name: Prueba de humo (/api/health)
