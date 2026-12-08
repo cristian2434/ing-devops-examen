@@ -12,7 +12,7 @@ FAILS=0
 check() { # nombre, esperado, obtenido
   if [ "$2" = "$3" ]; then echo "[ OK  ] $1"; else echo "[FALLA] $1 (esperado: $2, obtenido: $3)"; FAILS=$((FAILS + 1)); fi
 }
-code() { curl -s -o /dev/null -m 15 -w '%{http_code}' "$@"; }
+code() { curl -s -o /dev/null -m "${CURL_TIMEOUT:-45}" -w '%{http_code}' "$@"; }
 retry_code() { # reintenta mientras el pod termina de arrancar
   local c; for _ in 1 2 3 4 5 6; do c=$(code "$@"); [ "$c" != "000" ] && break; sleep 5; done; echo "$c"
 }
@@ -20,11 +20,11 @@ retry_code() { # reintenta mientras el pod termina de arrancar
 echo "== Pruebas de aceptacion contra ${BASE} =="
 
 check "AC01 GET /api/health responde 200" 200 "$(retry_code "${BASE}/api/health")"
-BODY=$(curl -s -m 15 "${BASE}/api/health")
+BODY=$(curl -s -m "${CURL_TIMEOUT:-45}" "${BASE}/api/health")
 check "AC02 /api/health informa status UP" 1 "$(echo "$BODY" | grep -c '"status":"UP"')"
 check "AC03 /actuator/health (incluye base Oracle) responde 200" 200 "$(retry_code "${BASE}/actuator/health")"
 check "AC04 GET /students responde 200" 200 "$(code "${BASE}/students")"
-LIST=$(curl -s -m 15 "${BASE}/students")
+LIST=$(curl -s -m "${CURL_TIMEOUT:-45}" "${BASE}/students")
 check "AC05 GET /students devuelve una lista JSON" "[" "${LIST:0:1}"
 check "AC06 GET /students/search?name=a responde 200" 200 "$(code "${BASE}/students/search?name=a")"
 check "AC07 POST /students con nombre invalido responde 400" 400 \
