@@ -410,7 +410,9 @@ jobs:
           K='sudo k3s kubectl'
           scp scripts/acceptance-tests.sh ec2:/tmp/acceptance-tests.sh
           if ! ssh ec2 'bash /tmp/acceptance-tests.sh; rc=$?; rm -f /tmp/acceptance-tests.sh; exit $rc'; then
-            echo "Pruebas de aceptacion fallidas: se revierte el despliegue."
+            echo "Pruebas de aceptacion fallidas. Estado y logs antes del rollback:"
+            ssh ec2 "$K get pods -n bdget -o wide; $K logs deployment/bdget -n bdget -c bdget --tail=150" || true
+            echo "Se revierte el despliegue."
             ssh ec2 "$K rollout undo deployment/bdget -n bdget" || true
             exit 1
           fi
