@@ -483,6 +483,22 @@ sudo dnf install -y amazon-cloudwatch-agent
 - **EFT**: escaneo de secretos, pruebas dentro del contenedor, HPA, malla Istio, pruebas de aceptación con rollback, CODEOWNERS y plantilla de PR (ver sección *Evaluación Final Transversal*).
 - **Despliegue**: manifiestos de Kubernetes en `k8s/` y dashboard de CloudWatch en `monitoring/dashboard.json`.
 
+## Limitaciones conocidas
+
+### Rechazo de Oracle en el despliegue (ORA-12506)
+
+En el run #34 de main (merge del PR #21), los 7 jobs de calidad y seguridad pasaron y el job Deploy terminó en rojo. El pipeline bloqueó la promoción, como está diseñado.
+
+- Qué pasó: 4 de las 9 pruebas de aceptación fallaron (AC03 a AC06, las que consultan la base de datos). AC01, AC02, AC07 y AC08 pasaron, así que la aplicación y el despliegue funcionan. AC09 se omitió porque Istio no está instalado.
+- Qué hizo el pipeline: imprimió el estado y los logs de los pods, ejecutó rollout undo y terminó el job en rojo, de modo que la versión anterior siguió sirviendo.
+- Diagnóstico: los logs previos al rollback (hotfix #20) y CloudWatch Logs (/bdget/app) muestran el error ORA-12506.
+- Qué se descartó: IP de salida estable (Elastic IP), wallet y alias TNS, IPv6, puerto 1522 y Security Group.
+- Conclusión: la causa quedó en la lista de control de acceso (ACL) del listener de Oracle, que rechaza la conexión aunque la IP de la EC2 fue agregada. Siguiente paso: probar la conexión desde fuera de AWS para confirmar si el problema está en la base o en la ruta.
+
+### Istio no está instalado en el clúster de entrega
+
+Los manifiestos están en k8s/istio/ y el pipeline los aplica solo si Istio está instalado (scripts/install-istio.sh). En este clúster no lo está, por eso la prueba AC09 se omite.
+
 ## Declaración de Uso de Inteligencia Artificial
 
 Se utilizó IA (Claude, de Anthropic) como apoyo técnico en las evaluaciones 2 y 3 y en la Evaluación Final Transversal (EFT). En la **Evaluación Final Transversal (EFT)** se usó para:
@@ -500,7 +516,7 @@ En la **Evaluación 3** se usó para:
 
 En la **Evaluación 2** se usó para la plantilla del workflow, el `Dockerfile`, el `docker-compose.yml`, `dependabot.yml`, pruebas unitarias adicionales, la orientación sobre Snyk y SonarCloud y la página `web/index.html`.
 
-Todo el contenido generado fue revisado, ejecutado y validado por mí: el pipeline corrió completo en `main`, el pod quedó en Running y las alarmas y el dashboard se probaron en AWS. **Las conclusiones y la reflexión personal fueron redactadas sin apoyo de IA.** Más información sobre uso ético de IA: https://bibliotecas.duoc.cl/ia
+Todo el contenido generado fue revisado, ejecutado y validado por mí: el pipeline corrió en main: los 7 jobs de calidad y seguridad pasaron y el despliegue a k3s se bloqueó en las pruebas de aceptación por un rechazo del listener de Oracle (ORA-12506), con rollback automático. Los pods bdget quedaron en Running y las alarmas y el dashboard se probaron en AWS. **Las conclusiones y la reflexión personal fueron redactadas sin apoyo de IA.** Más información sobre uso ético de IA: https://bibliotecas.duoc.cl/ia
 
 ## Conclusiones y Reflexión Personal
 
