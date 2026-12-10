@@ -86,6 +86,14 @@ curl http://localhost:8081/students/search?name=maria
 
 **Trunk-Based Development (TBD)** es un enfoque más ágil donde todos los desarrolladores integran sus cambios frecuentemente en una única rama principal (`main` o `trunk`), usando ramas de corta duración que se fusionan rápidamente.
 
+**GitHub Flow** es un modelo más simple: existe solo `main` (siempre desplegable) y ramas cortas por cambio que se integran con un Pull Request y se despliegan tras el merge. Funciona bien en equipos pequeños que despliegan con frecuencia, pero no tiene una rama de integración previa a producción.
+
+| Modelo | Ramas | Cuándo conviene |
+|---|---|---|
+| GitFlow | `main`, `develop`, `feature/`, `hotfix/` (y `release/`) | Cuando se quiere separar producción de desarrollo y controlar qué llega a producción |
+| Trunk-Based | una rama principal y ramas de horas de vida | Equipos con integración continua muy frecuente y una suite de pruebas muy robusta |
+| GitHub Flow | `main` y ramas cortas por cambio | Equipos pequeños con despliegue continuo y sin rama de integración |
+
 ### Justificación de la elección
 
 Elegí **GitFlow** para este proyecto porque:
@@ -94,6 +102,7 @@ Elegí **GitFlow** para este proyecto porque:
 - Facilita correcciones urgentes mediante ramas `hotfix/<nombre>`, que se crean desde `main` y se integran tanto a `main` como a `develop`, sin interrumpir el desarrollo en curso.
 - En un entorno colaborativo en la nube (GitHub), GitFlow da control explícito sobre qué llega a producción mediante Pull Requests revisados, lo cual es apropiado para un proyecto académico donde se evalúa el proceso, no solo el resultado final.
 - A diferencia de Trunk-Based Development —que exige integración continua muy frecuente y una suite de pruebas automatizadas robusta para minimizar riesgos de romper `main`—, GitFlow se adapta mejor a un ritmo de trabajo con avances puntuales, no despliegues varias veces al día.
+- Frente a GitHub Flow, GitFlow aporta una rama de integración (`develop`) donde se valida el pipeline completo antes de promover a `main`, que es la rama que dispara el despliegue.
 
 ### Estructura de Ramas del repositorio
 - `main`: código estable, listo para producción. Un push a esta rama dispara el despliegue.
@@ -129,6 +138,43 @@ Ejemplos reales usados en este repositorio:
 - `feature/nombre-corto-descriptivo` (ej. `feature/busqueda-por-nombre`, `feature/health-check`)
 - `hotfix/nombre-corto-descriptivo` (ej. `hotfix/ruta-real-en-errores`)
 
+## Flujo de trabajo con comandos Git (IE3)
+
+Secuencia de comandos del flujo colaborativo, con ramas reales del repositorio. Cada paso deja una huella trazable: commit con formato `tipo: descripción`, Pull Request con su plantilla y pipeline en verde antes del merge.
+
+**1. Clonar y crear una rama `feature/` desde `develop`**
+```bash
+git clone https://github.com/cristian2434/ing-devops-examen.git
+cd ing-devops-examen
+git checkout develop
+git pull origin develop
+git checkout -b feature/health-check
+```
+
+**2. Hacer commits y publicar la rama**
+```bash
+git add .
+git commit -m "feat: agregar endpoint de health check"
+git push -u origin feature/health-check
+```
+
+**3. Abrir el Pull Request hacia `develop`** (plantilla `.github/pull_request_template.md`). El pipeline corre en el PR; se hace merge solo con los checks en verde.
+
+**4. Corrección urgente con `hotfix/` (ejemplo: PR #12)**
+```bash
+git checkout main
+git pull origin main
+git checkout -b hotfix/dockerfile-healthcheck
+git add Dockerfile
+git commit -m "fix: corregir healthcheck del Dockerfile"
+git push -u origin hotfix/dockerfile-healthcheck
+```
+El hotfix se integra a `main` con un Pull Request (merge commit). Después se devuelve a `develop` con un back-merge (PR #13, `main` → `develop`) para mantener ambas ramas sincronizadas.
+
+**5. Entrega a producción**: Pull Request de `develop` hacia `main` con merge commit (por ejemplo PR #19, #21 y #22). El push a `main` dispara el despliegue.
+
+**Trazabilidad de los Pull Requests del proyecto:** #12 hotfix a `main`, #13 back-merge a `develop`, #14 a #17 features a `develop`, #18 documentación, #19, #21 y #22 releases de `develop` a `main`, y #20 hotfix con logs de diagnóstico antes del rollback.
+
 ## Estructura de Carpetas
 
 ```
@@ -162,7 +208,7 @@ scripts/                  # audit-k8s.py, acceptance-tests.sh, install-istio.sh,
 1. Los cambios se desarrollan en `develop` (o en ramas `feature/` y `hotfix/`) y llegan a `main` **solo mediante Pull Request**.
 2. Se verifica que el pipeline de GitHub Actions pase correctamente antes de mergear cada PR.
 3. Los `hotfix`, una vez mergeados a `main`, también se mergean a `develop` para mantener sincronizadas ambas ramas.
-4. Las ramas ya mergeadas se eliminan para mantener el repositorio limpio.
+4. Las ramas `feature/` y `hotfix/` ya mergeadas se eliminan para mantener el repositorio limpio; `develop` y `main` se conservan.
 
 ## Estrategia de Revisión
 
