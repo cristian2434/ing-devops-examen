@@ -288,7 +288,7 @@ La EFT agrega al pipeline de la Evaluación 3 tres cosas: **más controles antes
 | Autoescalado (HPA) | `k8s/hpa.yaml` | Entre 2 y 3 réplicas, escala al pasar 60 % de uso de CPU respecto del `request` (250m). |
 | Pruebas de aceptación | `scripts/acceptance-tests.sh`, paso dentro del job `deploy` | 9 pruebas contra la API desplegada (health, lista, búsqueda, validación 400, métricas, camino por Istio). Si alguna falla, `rollout undo` y el job termina en rojo. |
 | Malla Istio | `k8s/istio/` y `scripts/install-istio.sh` | Gateway en NodePort 30080, VirtualService con timeout de 10 s y 3 reintentos, DestinationRule con balanceo `LEAST_REQUEST` y expulsión de pods con errores 5xx, y mTLS en modo `PERMISSIVE`. |
-| Revisión obligatoria | `.github/CODEOWNERS` y `.github/pull_request_template.md` | Define quién debe revisar cambios en workflows, `k8s/` y `scripts/`, y estandariza la descripción de cada PR. |
+| Revisor asignado | `.github/CODEOWNERS` y `.github/pull_request_template.md` | Define quién debe revisar cambios en workflows, `k8s/` y `scripts/`, y estandariza la descripción de cada PR. |
 
 **Decisiones de diseño**
 - `LEAST_REQUEST` reparte cada solicitud al pod con menos solicitudes activas, lo que sirve cuando algunas peticiones (consultas a Oracle) tardan más que otras.
@@ -314,7 +314,7 @@ Se eligió **AWS CloudWatch** como plataforma de monitoreo porque la instancia E
 | Tiempo de despliegue | El job `deploy` mide el tiempo y lo publica como `Bdget/Pipeline · DeployDurationSeconds` | Dashboard |
 | Cobertura de pruebas | El job `test` calcula la cobertura desde JaCoCo y el job `deploy` la publica como `CoveragePercent` | Dashboard |
 
-El dashboard **Bdget-Observabilidad** está versionado en `monitoring/dashboard.json` y el pipeline lo publica en cada despliegue con `aws cloudwatch put-dashboard` (`scripts/publish-observability.sh`). Así, el panel se reconstruye solo desde el repositorio. En la última medición el despliegue tardó **56 s** y la cobertura fue de **100 %**.
+El dashboard **Bdget-Observabilidad** está versionado en `monitoring/dashboard.json` y el pipeline lo publica en cada despliegue con `aws cloudwatch put-dashboard` (`scripts/publish-observability.sh`). Así, el panel se reconstruye solo desde el repositorio. En la última medición el despliegue tardó **1,9 min** y la cobertura fue de **100 %**.
 
 ![Dashboard: CPU, memoria, disco y errores](docs/img/ie3-dashboard-cpu-memoria-errores.png)
 ![Dashboard: disponibilidad, tiempo de despliegue y cobertura](docs/img/ie3-dashboard-despliegue-cobertura.png)
@@ -355,7 +355,7 @@ Las políticas se aplican de forma automática; ninguna depende de una revisión
 3. **Snyk, JaCoCo y SonarCloud** como se describe en las secciones siguientes.
 4. **Ruleset `proteger-main`** (activo, sin excepciones): exige Pull Request, bloquea los force push y exige **seis checks obligatorios**: `Snyk Security Scan`, `Run Tests with JaCoCo`, `SonarCloud Analysis`, `Auditoria de politicas K8s`, `Escaneo de secretos` y `Build Docker Image` (este último incluye el escaneo de Trivy).
 
-![Ruleset con los 5 checks obligatorios](docs/img/ie5-ruleset-5-checks.png)
+![Ruleset con los 6 checks obligatorios](docs/img/ie5-ruleset-5-checks.png)
 ![Ruleset: reglas activas](docs/img/ie5-ruleset-reglas-activas.png)
 ![Trivy detecta vulnerabilidades críticas](docs/img/ie5-trivy-tabla-criticos.png)
 
@@ -372,9 +372,9 @@ Las políticas se aplican de forma automática; ninguna depende de una revisión
 El 30-10-2026 Snyk detectó 5 hallazgos nuevos de severidad alta o crítica (4 en `tomcat-embed-core` 10.1.55 y 1 en `jackson-databind` 2.21.4) y bloqueó el pipeline. Como existía corrección dentro de la misma versión mayor, se resolvieron fijando `tomcat.version=10.1.61` y `jackson-bom.version=2.21.8` en el `pom.xml`, sin migrar a Spring Boot 4 ni agregar excepciones al `.snyk`.
 
 #### Riesgo aceptado temporalmente (`.snyk`)
-Tras actualizar a Spring Boot 3.5.15, Spring Cloud 2025.0.3 y JaCoCo 0.8.14, el escaneo bajó de 82 a **43 hallazgos** de severidad alta o crítica (Tomcat, Spring Framework, Logback, BouncyCastle y otras librerías internas de Spring). En todos, la corrección solo existe en **Spring Boot 4.0.0** (o Spring Cloud Config 5.0.5, que también exige Boot 4).
+Tras actualizar a Spring Boot 3.5.15, Spring Cloud 2025.0.3 y JaCoCo 0.8.14, el escaneo bajó de 82 a **43 hallazgos** de severidad alta o crítica en ese momento (Tomcat, Spring Framework, Logback, BouncyCastle y otras librerías internas de Spring). En todos, la corrección solo existe en **Spring Boot 4.0.0** (o Spring Cloud Config 5.0.5, que también exige Boot 4).
 
-Migrar a Spring Boot 4 es un cambio mayor (otra versión de Hibernate y Jackson, cambios en las pruebas), que queda **fuera del alcance de esta evaluación**. Por eso estos 43 hallazgos están registrados en el archivo `.snyk`, cada uno con su motivo y una **fecha de vencimiento (31 de enero de 2027)**. No son vulnerabilidades inexistentes, sino **riesgo aceptado de forma temporal y documentada**, con el plan de migrar a Spring Boot 4. Cualquier hallazgo alto o crítico **nuevo** que no esté en esa lista sigue bloqueando el pipeline; las demostraciones de la sección siguiente lo comprueban.
+Migrar a Spring Boot 4 es un cambio mayor (otra versión de Hibernate y Jackson, cambios en las pruebas), que queda **fuera del alcance de esta evaluación**. Por eso estos hallazgos están registrados en el archivo `.snyk` (50 entradas), cada uno con su motivo y una **fecha de vencimiento (31 de enero de 2027)**. En el último escaneo del pipeline (run #32 en develop), Snyk analizó 98 dependencias, reportó 0 hallazgos abiertos y 21 ignorados por esta política (5 críticos y 16 altos). No son vulnerabilidades inexistentes, sino **riesgo aceptado de forma temporal y documentada**, con el plan de migrar a Spring Boot 4. Cualquier hallazgo alto o crítico **nuevo** que no esté en esa lista sigue bloqueando el pipeline; las demostraciones de la sección siguiente lo comprueban.
 
 ### Calidad
 - La política de calidad exige **al menos 70 % de cobertura de líneas** (JaCoCo, regla `check` en el `pom.xml`). Si baja de ese valor, `mvn verify` falla y el pipeline se detiene.
@@ -417,7 +417,7 @@ Se provocaron fallas reales y en cada caso el pipeline se detuvo antes de llegar
 | **CPU de la instancia** | Más de 50 % durante 5 minutos | La alarma envía un correo por SNS. Se revisa el dashboard para ver si es un pico o un patrón; si es sostenido, se evalúa subir los `limits` de CPU del Deployment, aumentar las réplicas o cambiar el tamaño de la instancia. La prueba con `stress-ng` mostró que la alerta llega. |
 | **Errores registrados** (`ErroresApp`) | Mayor que 0 | El panel de logs del dashboard muestra la línea exacta. Se corrige el error en una rama `hotfix/*` o se ajusta el manejo de excepciones; el pipeline valida el arreglo antes de volver a desplegar. |
 | **Disponibilidad** (`HealthUp`) | 0 (DOWN) | Indica caída del servicio o de la base de datos Oracle. Durante un despliegue, si el rollout falla, el pipeline ejecuta `rollout undo` y deja la versión anterior funcionando. |
-| **Tiempo de despliegue** | 56 s en la última medición | Sirve de línea base: si aumenta de forma sostenida, se revisa la causa (tamaño de la imagen, tiempo de arranque de la aplicación o de las probes). |
+| **Tiempo de despliegue** | 1,9 min en la última medición | Sirve de línea base: si aumenta de forma sostenida, se revisa la causa (tamaño de la imagen, tiempo de arranque de la aplicación o de las probes). |
 | **Vulnerabilidades críticas** (Snyk y Trivy) | Cualquier hallazgo nuevo con parche | Se bloquea el pipeline. Si no existe parche, se acepta de forma explícita con motivo y fecha de vencimiento, para que la decisión se revise y no quede olvidada. |
 
 ---
@@ -483,6 +483,22 @@ sudo dnf install -y amazon-cloudwatch-agent
 - **EFT**: escaneo de secretos, pruebas dentro del contenedor, HPA, malla Istio, pruebas de aceptación con rollback, CODEOWNERS y plantilla de PR (ver sección *Evaluación Final Transversal*).
 - **Despliegue**: manifiestos de Kubernetes en `k8s/` y dashboard de CloudWatch en `monitoring/dashboard.json`.
 
+## Limitaciones conocidas
+
+### Rechazo de Oracle en el despliegue (ORA-12506)
+
+En el run #34 de main (merge del PR #21), los 7 jobs de calidad y seguridad pasaron y el job Deploy terminó en rojo. El pipeline bloqueó la promoción, como está diseñado.
+
+- Qué pasó: 4 de las 9 pruebas de aceptación fallaron (AC03 a AC06, las que consultan la base de datos). AC01, AC02, AC07 y AC08 pasaron, así que la aplicación y el despliegue funcionan. AC09 se omitió porque Istio no está instalado.
+- Qué hizo el pipeline: imprimió el estado y los logs de los pods, ejecutó rollout undo y terminó el job en rojo, de modo que la versión anterior siguió sirviendo.
+- Diagnóstico: los logs previos al rollback (hotfix #20) y CloudWatch Logs (/bdget/app) muestran el error ORA-12506.
+- Qué se descartó: IP de salida estable (Elastic IP), wallet y alias TNS, IPv6, puerto 1522 y Security Group.
+- Conclusión: la causa quedó en la lista de control de acceso (ACL) del listener de Oracle, que rechaza la conexión aunque la IP de la EC2 fue agregada. Siguiente paso: probar la conexión desde fuera de AWS para confirmar si el problema está en la base o en la ruta.
+
+### Istio no está instalado en el clúster de entrega
+
+Los manifiestos están en k8s/istio/ y el pipeline los aplica solo si Istio está instalado (scripts/install-istio.sh). En este clúster no lo está, por eso la prueba AC09 se omite.
+
 ## Declaración de Uso de Inteligencia Artificial
 
 Se utilizó IA (Claude, de Anthropic) como apoyo técnico en las evaluaciones 2 y 3 y en la Evaluación Final Transversal (EFT). En la **Evaluación Final Transversal (EFT)** se usó para:
@@ -500,7 +516,7 @@ En la **Evaluación 3** se usó para:
 
 En la **Evaluación 2** se usó para la plantilla del workflow, el `Dockerfile`, el `docker-compose.yml`, `dependabot.yml`, pruebas unitarias adicionales, la orientación sobre Snyk y SonarCloud y la página `web/index.html`.
 
-Todo el contenido generado fue revisado, ejecutado y validado por mí: el pipeline corrió completo en `main`, el pod quedó en Running y las alarmas y el dashboard se probaron en AWS. **Las conclusiones y la reflexión personal fueron redactadas sin apoyo de IA.** Más información sobre uso ético de IA: https://bibliotecas.duoc.cl/ia
+Todo el contenido generado fue revisado, ejecutado y validado por mí. El pipeline corrió en main: los 7 jobs de calidad y seguridad pasaron y el despliegue a k3s se bloqueó en las pruebas de aceptación por un rechazo del listener de Oracle (ORA-12506), con rollback automático. Los pods bdget quedaron en Running y las alarmas y el dashboard se probaron en AWS. **Las conclusiones y la reflexión personal fueron redactadas sin apoyo de IA.** Más información sobre uso ético de IA: https://bibliotecas.duoc.cl/ia
 
 ## Conclusiones y Reflexión Personal
 
